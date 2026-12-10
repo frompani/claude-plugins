@@ -1,0 +1,24 @@
+{
+  "name": "rf-zammad",
+  "displayName": "Zammad (sola lettura)",
+  "version": "0.1.0",
+  "description": "Accesso in sola lettura all'helpdesk Zammad: ricerca ticket, dettagli, conversazioni e allegati. Il token è chiesto all'attivazione e salvato nel portachiavi di sistema.",
+  "author": { "name": "Fabrizio Rompani" },
+  "license": "MIT",
+  "keywords": ["mcp", "zammad", "helpdesk", "ticket"],
+  "userConfig": {
+    "base_url": {
+      "type": "string",
+      "title": "URL di Zammad",
+      "description": "Indirizzo dell'istanza, senza / finale.",
+      "default": "https://assistenza.zerbosrl.it"
+    },
+    "api_token": {
+      "type": "string",
+      "title": "Token API di Zammad",
+      "description": "Profilo > Token di accesso, con permesso ticket.agent. Salvato nel portachiavi, mai in un file.",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}

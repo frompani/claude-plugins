@@ -1,0 +1,30 @@
+{
+  "name": "rf-wikijs",
+  "displayName": "Wiki.js (sola lettura)",
+  "version": "0.1.0",
+  "description": "Accesso in sola lettura a Wiki.js 2.x: ricerca, elenco e lettura delle pagine. La chiave API è chiesta all'attivazione e salvata nel portachiavi di sistema.",
+  "author": { "name": "Fabrizio Rompani" },
+  "license": "MIT",
+  "keywords": ["mcp", "wikijs", "wiki", "documentazione"],
+  "userConfig": {
+    "base_url": {
+      "type": "string",
+      "title": "URL di Wiki.js",
+      "description": "Indirizzo dell'istanza, senza / finale.",
+      "required": true
+    },
+    "api_token": {
+      "type": "string",
+      "title": "Chiave API di Wiki.js",
+      "description": "Amministrazione > Accesso API > Nuova chiave API (gruppo con sola lettura). Salvata nel portachiavi, mai in un file.",
+      "sensitive": true,
+      "required": true
+    },
+    "locale": {
+      "type": "string",
+      "title": "Lingua predefinita delle pagine",
+      "description": "Codice lingua usato quando un percorso non la indica (es. it, en).",
+      "default": "en"
+    }
+  }
+}

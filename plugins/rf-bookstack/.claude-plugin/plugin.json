@@ -1,0 +1,31 @@
+{
+  "name": "rf-bookstack",
+  "displayName": "BookStack (sola lettura)",
+  "version": "0.1.0",
+  "description": "Accesso in sola lettura a BookStack: ricerca, libri, capitoli e pagine in Markdown. Il token è chiesto all'attivazione e salvato nel portachiavi di sistema.",
+  "author": { "name": "Fabrizio Rompani" },
+  "license": "MIT",
+  "keywords": ["mcp", "bookstack", "wiki", "documentazione"],
+  "userConfig": {
+    "base_url": {
+      "type": "string",
+      "title": "URL di BookStack",
+      "description": "Indirizzo dell'istanza, senza / finale.",
+      "default": "https://bs.zerbosrl.it"
+    },
+    "token_id": {
+      "type": "string",
+      "title": "Token ID di BookStack",
+      "description": "Il mio account > Accesso e sicurezza > Token API: il campo Token ID.",
+      "sensitive": true,
+      "required": true
+    },
+    "token_secret": {
+      "type": "string",
+      "title": "Token Secret di BookStack",
+      "description": "Il Token Secret mostrato alla creazione del token. Salvato nel portachiavi, mai in un file.",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}

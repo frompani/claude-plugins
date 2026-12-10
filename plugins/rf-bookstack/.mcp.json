@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "bookstack": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/server.js"],
+      "env": {
+        "BOOKSTACK_URL": "${user_config.base_url}",
+        "BOOKSTACK_TOKEN_ID": "${user_config.token_id}",
+        "BOOKSTACK_TOKEN_SECRET": "${user_config.token_secret}"
+      }
+    }
+  }
+}
