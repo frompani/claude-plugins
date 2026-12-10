@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// MCP server for BookStack, READ ONLY: only GET requests to the REST API.
+// MCP server for BookStack: read tools (GET) and write tools (create/update
+// pages, create chapters; no deletes). Writes are gated outside this server:
+// Claude Code "ask" permission rules and the plugin skill require confirmation.
 //
 // Environment:
 //   BOOKSTACK_URL           e.g. https://bs.zerbosrl.it
@@ -11,6 +13,13 @@ import { serve, baseUrl, secret, httpJson, httpRaw, htmlToText, clampInt } from 
 const auth = () => ({ Authorization: `Token ${secret("BOOKSTACK_TOKEN_ID")}:${secret("BOOKSTACK_TOKEN_SECRET")}` });
 const api = (path) => `${baseUrl("BOOKSTACK_URL")}/api${path}`;
 const get = (path) => httpJson(api(path), { headers: auth() });
+const send = (method, path, body) => httpJson(api(path), { method, headers: auth(), body });
+const tagsIn = (tags) =>
+  (tags ?? []).map((t) => {
+    if (typeof t !== "string") return t;
+    const i = t.indexOf(":");
+    return i < 0 ? { name: t.trim(), value: "" } : { name: t.slice(0, i).trim(), value: t.slice(i + 1).trim() };
+  });
 const qs = (o) =>
   new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)]));
 
@@ -165,11 +174,88 @@ const tools = [
       };
     },
   },
+
+  // ------------------------------------------------------------------ writes
+  {
+    name: "bookstack_create_page",
+    write: "create",
+    description:
+      "WRITE: create a BookStack page from Markdown, in a book or in a chapter. Only after the user explicitly " +
+      "confirmed the location, title and full content.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        book_id: { type: "integer", description: "Book id (give this or chapter_id)" },
+        chapter_id: { type: "integer", description: "Chapter id (give this or book_id)" },
+        name: { type: "string", description: "Page title" },
+        markdown: { type: "string" },
+        tags: { type: "array", items: { type: "string" }, description: 'Tags as "name" or "name: value"' },
+      },
+      required: ["name", "markdown"],
+    },
+    handler: async ({ book_id, chapter_id, name, markdown, tags }) => {
+      if (!book_id && !chapter_id) throw new Error("Indica book_id oppure chapter_id");
+      const p = await send("POST", "/pages", {
+        ...(chapter_id ? { chapter_id } : { book_id }),
+        name,
+        markdown,
+        ...(tags ? { tags: tagsIn(tags) } : {}),
+      });
+      return { created: true, id: p.id, name: p.name, url: pageUrl(p) };
+    },
+  },
+  {
+    name: "bookstack_update_page",
+    write: "update",
+    description:
+      "WRITE: update a BookStack page: new title and/or new full Markdown content (replaces the whole page; BookStack " +
+      "keeps the old revision) and/or new tags (replace all tags). Only after the user explicitly confirmed the changes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...ref("Page"),
+        name: { type: "string" },
+        markdown: { type: "string", description: "Full new content, not a fragment" },
+        tags: { type: "array", items: { type: "string" }, description: "Replaces all tags" },
+      },
+    },
+    handler: async ({ name, markdown, tags, ...r }) => {
+      const pid = await resolvePageId(r);
+      const body = {
+        ...(name ? { name } : {}),
+        ...(markdown !== undefined ? { markdown } : {}),
+        ...(tags ? { tags: tagsIn(tags) } : {}),
+      };
+      if (!Object.keys(body).length) throw new Error("Nessuna modifica indicata");
+      const p = await send("PUT", `/pages/${pid}`, body);
+      return { updated: true, id: p.id, name: p.name, revision_count: p.revision_count, url: pageUrl(p) };
+    },
+  },
+  {
+    name: "bookstack_create_chapter",
+    write: "create",
+    description: "WRITE: create a chapter in a BookStack book. Only after the user explicitly confirmed book and name.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        book_id: { type: "integer" },
+        name: { type: "string" },
+        description: { type: "string" },
+      },
+      required: ["book_id", "name"],
+    },
+    handler: async ({ book_id, name, description }) => {
+      const c = await send("POST", "/chapters", { book_id, name, ...(description ? { description } : {}) });
+      return { created: true, id: c.id, name: c.name, book_id: c.book_id };
+    },
+  },
 ];
 
 serve({
   name: "rf-bookstack",
-  version: "0.1.0",
-  instructions: "Read-only access to the BookStack knowledge base. Search with bookstack_search, read pages with bookstack_get_page.",
+  version: "0.2.0",
+  instructions:
+    "BookStack knowledge base. Read freely (bookstack_search, bookstack_get_page). Tools marked WRITE change data: " +
+    "call one only after showing the user exactly what will be written and getting an explicit yes.",
   tools,
 });

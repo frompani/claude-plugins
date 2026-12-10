@@ -1,24 +1,26 @@
 {
   "name": "rf",
-  "description": "Plugin personali per Claude Code: accesso in sola lettura a Zammad, BookStack e Wiki.js",
-  "owner": { "name": "Fabrizio Rompani" },
+  "description": "Plugin personali per Claude Code: Zammad, BookStack e Wiki.js (scrittura solo con conferma)",
+  "owner": {
+    "name": "Fabrizio Rompani"
+  },
   "plugins": [
     {
       "name": "rf-zammad",
       "source": "./plugins/rf-zammad",
-      "description": "Zammad in sola lettura: cerca e leggi ticket, conversazioni e allegati",
+      "description": "Zammad: cerca e leggi ticket e allegati; crea ticket, note e modifiche solo con conferma",
       "category": "productivity"
     },
     {
       "name": "rf-bookstack",
       "source": "./plugins/rf-bookstack",
-      "description": "BookStack in sola lettura: cerca, sfoglia libri e capitoli, leggi pagine in Markdown",
+      "description": "BookStack: cerca e leggi pagine; crea e modifica pagine solo con conferma",
       "category": "productivity"
     },
     {
       "name": "rf-wikijs",
       "source": "./plugins/rf-wikijs",
-      "description": "Wiki.js 2.x in sola lettura: cerca, elenca e leggi pagine",
+      "description": "Wiki.js 2.x: cerca e leggi pagine; crea e modifica pagine solo con conferma",
       "category": "productivity"
     }
   ]

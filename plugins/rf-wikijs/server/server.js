@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// MCP server for Wiki.js 2.x, READ ONLY: only GraphQL queries, never mutations.
+// MCP server for Wiki.js 2.x: read tools (GraphQL queries) and write tools
+// (create/update pages; no deletes). Writes are gated outside this server:
+// Claude Code "ask" permission rules and the plugin skill require confirmation.
 //
 // Environment:
 //   WIKIJS_URL     e.g. https://wiki.example.it
@@ -10,9 +12,9 @@ import { serve, baseUrl, secret, httpJson, clampInt } from "./mcp.js";
 
 const defaultLocale = () => (process.env.WIKIJS_LOCALE ?? "").trim().replace(/^\$\{.*\}$/, "") || "en";
 
-async function gql(query, variables = {}) {
-  // Guard: this server must never send a mutation.
-  if (/^\s*mutation\b/i.test(query)) throw new Error("Solo lettura: mutation non permesse");
+async function gql(query, variables = {}, { mutation = false } = {}) {
+  // Read tools never send mutations; only write tools pass { mutation: true }.
+  if (!mutation && /^\s*mutation\b/i.test(query)) throw new Error("Mutation non permessa da uno strumento di lettura");
   const res = await httpJson(`${baseUrl("WIKIJS_URL")}/graphql`, {
     method: "POST",
     headers: { Authorization: `Bearer ${secret("WIKIJS_TOKEN")}` },
@@ -137,11 +139,118 @@ const tools = [
       return d.pages.list.map((p) => ({ ...p, url: pageUrl(p.locale, p.path) }));
     },
   },
+
+  // ------------------------------------------------------------------ writes
+  {
+    name: "wikijs_create_page",
+    write: "create",
+    description:
+      "WRITE: create a Wiki.js page (Markdown editor). Only after the user explicitly confirmed path, title, " +
+      "tags and the full content.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path without locale, e.g. procedure/backup" },
+        title: { type: "string" },
+        content: { type: "string", description: "Markdown" },
+        description: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        locale: { type: "string", description: "Default: plugin setting" },
+        is_published: { type: "boolean", description: "Default true" },
+      },
+      required: ["path", "title", "content"],
+    },
+    handler: async ({ path, title, content, description = "", tags = [], locale, is_published = true }) => {
+      const l = locale || defaultLocale();
+      const clean = path.replace(/^\/+|\/+$/g, "");
+      const d = await gql(
+        `mutation ($content: String!, $description: String!, $locale: String!, $path: String!, $tags: [String]!, $title: String!, $pub: Boolean!) {
+           pages { create(content: $content, description: $description, editor: "markdown", isPublished: $pub, isPrivate: false,
+                          locale: $locale, path: $path, tags: $tags, title: $title) {
+             responseResult { succeeded errorCode slug message } page { id path locale } } }
+         }`,
+        { content, description, locale: l, path: clean, tags, title, pub: is_published },
+        { mutation: true },
+      );
+      const r = d.pages.create;
+      if (!r.responseResult.succeeded) throw new Error(`Wiki.js: ${r.responseResult.message} (${r.responseResult.slug})`);
+      return { created: true, id: r.page?.id, url: pageUrl(l, clean) };
+    },
+  },
+  {
+    name: "wikijs_update_page",
+    write: "update",
+    description:
+      "WRITE: update a Wiki.js page by id: new full content and/or title, description, tags, published flag. " +
+      "Fields not given keep their current value (the page is re-read first). Wiki.js keeps the old version in history. " +
+      "Only after the user explicitly confirmed the changes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer" },
+        content: { type: "string", description: "Full new content, not a fragment" },
+        title: { type: "string" },
+        description: { type: "string" },
+        tags: { type: "array", items: { type: "string" }, description: "Replaces all tags" },
+        is_published: { type: "boolean" },
+      },
+      required: ["id"],
+    },
+    handler: async ({ id, content, title, description, tags, is_published }) => {
+      const given = { content, title, description, tags, is_published };
+      const changed = Object.keys(given).filter((k) => given[k] !== undefined);
+      if (!changed.length) throw new Error("Nessuna modifica indicata");
+      const cur = (
+        await gql(
+          `query ($id: Int!) { pages { single(id: $id) {
+             id path locale title description content editor isPublished isPrivate publishStartDate publishEndDate
+             scriptCss scriptJs tags { tag } } } }`,
+          { id: Number(id) },
+        )
+      ).pages.single;
+      if (!cur) throw new Error(`Pagina ${id} non trovata`);
+      const vars = {
+        id: cur.id,
+        content: content ?? cur.content,
+        title: title ?? cur.title,
+        description: description ?? cur.description ?? "",
+        tags: tags ?? cur.tags.map((t) => t.tag),
+        isPublished: is_published ?? cur.isPublished,
+        isPrivate: cur.isPrivate,
+        editor: cur.editor,
+        locale: cur.locale,
+        path: cur.path,
+        scriptCss: cur.scriptCss ?? "",
+        scriptJs: cur.scriptJs ?? "",
+      };
+      const dates = {};
+      if (cur.publishStartDate) dates.publishStartDate = cur.publishStartDate;
+      if (cur.publishEndDate) dates.publishEndDate = cur.publishEndDate;
+      const decl = Object.keys(dates).map((k) => `, $${k}: Date`).join("");
+      const args = Object.keys(dates).map((k) => `, ${k}: $${k}`).join("");
+      const d = await gql(
+        `mutation ($id: Int!, $content: String, $title: String, $description: String, $tags: [String], $isPublished: Boolean,
+                   $isPrivate: Boolean, $editor: String, $locale: String, $path: String, $scriptCss: String, $scriptJs: String${decl}) {
+           pages { update(id: $id, content: $content, title: $title, description: $description, tags: $tags,
+                          isPublished: $isPublished, isPrivate: $isPrivate, editor: $editor, locale: $locale, path: $path,
+                          scriptCss: $scriptCss, scriptJs: $scriptJs${args}) {
+             responseResult { succeeded errorCode slug message } } }
+         }`,
+        { ...vars, ...dates },
+        { mutation: true },
+      );
+      const r = d.pages.update.responseResult;
+      if (!r.succeeded) throw new Error(`Wiki.js: ${r.message} (${r.slug})`);
+      return { updated: true, id: cur.id, changed, url: pageUrl(cur.locale, cur.path) };
+    },
+  },
 ];
 
 serve({
   name: "rf-wikijs",
-  version: "0.1.0",
-  instructions: "Read-only access to the Wiki.js knowledge base. Search with wikijs_search, read pages with wikijs_get_page.",
+  version: "0.2.0",
+  instructions:
+    "Wiki.js knowledge base. Read freely (wikijs_search, wikijs_get_page). Tools marked WRITE change data: " +
+    "call one only after showing the user exactly what will be written and getting an explicit yes.",
   tools,
 });

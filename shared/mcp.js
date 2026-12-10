@@ -41,11 +41,14 @@ export function serve({ name, version, instructions, tools }) {
           break;
         case "tools/list":
           result = {
-            tools: tools.map(({ name, description, inputSchema }) => ({
+            // tool.write: undefined = read only, "create" = adds data, "update" = changes existing data
+            tools: tools.map(({ name, description, inputSchema, write }) => ({
               name,
               description,
               inputSchema,
-              annotations: { readOnlyHint: true, openWorldHint: true },
+              annotations: write
+                ? { readOnlyHint: false, destructiveHint: write === "update", idempotentHint: false, openWorldHint: true }
+                : { readOnlyHint: true, openWorldHint: true },
             })),
           };
           break;
@@ -91,7 +94,7 @@ export function secret(envName) {
   return v;
 }
 
-// GET (or a read-only POST such as a GraphQL query) returning parsed JSON.
+// HTTP request (any method, optional JSON body) returning parsed JSON.
 // Never puts credentials in error messages.
 export async function httpJson(url, { method = "GET", headers = {}, body, timeoutMs = 30000 } = {}) {
   const res = await fetch(url, {

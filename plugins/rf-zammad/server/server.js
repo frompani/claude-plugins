@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// MCP server for Zammad, READ ONLY: only GET requests to the REST API.
+// MCP server for Zammad: read tools (GET) and write tools (create ticket,
+// add article, update ticket). Writes are gated outside this server: Claude Code
+// "ask" permission rules and the plugin skill require the user's confirmation.
 //
 // Environment:
 //   ZAMMAD_URL    e.g. https://assistenza.zerbosrl.it
@@ -13,6 +15,7 @@ import { serve, baseUrl, secret, httpJson, httpRaw, htmlToText, clampInt } from 
 const auth = () => ({ Authorization: `Token token=${secret("ZAMMAD_TOKEN")}` });
 const api = (path) => `${baseUrl("ZAMMAD_URL")}/api/v1${path}`;
 const get = (path) => httpJson(api(path), { headers: auth() });
+const send = (method, path, body) => httpJson(api(path), { method, headers: auth(), body });
 const ticketUrl = (id) => `${baseUrl("ZAMMAD_URL")}/#ticket/zoom/${id}`;
 
 function compactTicket(t) {
@@ -179,11 +182,128 @@ const tools = [
       return out;
     },
   },
+  {
+    name: "zammad_get_options",
+    description: "List Zammad groups, ticket states and priorities (names to use when creating or updating tickets).",
+    inputSchema: { type: "object", properties: {} },
+    handler: async () => {
+      const [groups, states, priorities] = await Promise.all([get("/groups"), get("/ticket_states"), get("/ticket_priorities")]);
+      const active = (l) => l.filter((x) => x.active !== false).map((x) => x.name);
+      return { groups: active(groups), states: active(states), priorities: active(priorities) };
+    },
+  },
+
+  // ------------------------------------------------------------------ writes
+  {
+    name: "zammad_create_ticket",
+    write: "create",
+    description:
+      "WRITE: create a new Zammad ticket with a first article. Only after the user explicitly confirmed the exact " +
+      "title, group, customer and text. customer is the customer's e-mail (or login); an unknown e-mail creates the customer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        group: { type: "string", description: "Group name, e.g. Users (see zammad_get_options)" },
+        customer: { type: "string", description: "Customer e-mail or login" },
+        body: { type: "string", description: "Text of the first article" },
+        article_type: { type: "string", enum: ["note", "phone", "web"], description: "Default note (does not send any e-mail)" },
+        internal: { type: "boolean", description: "First article internal (default false)" },
+        state: { type: "string", description: "Initial state name, default new" },
+        priority: { type: "string", description: "Priority name, e.g. 2 normal" },
+        tags: { type: "array", items: { type: "string" } },
+      },
+      required: ["title", "group", "customer", "body"],
+    },
+    handler: async ({ title, group, customer, body, article_type = "note", internal = false, state, priority, tags }) => {
+      const t = await send("POST", "/tickets", {
+        title,
+        group,
+        customer_id: `guess:${customer}`,
+        ...(state ? { state } : {}),
+        ...(priority ? { priority } : {}),
+        ...(tags?.length ? { tags: tags.join(",") } : {}),
+        article: { subject: title, body, type: article_type, internal, content_type: "text/plain" },
+      });
+      return { created: true, id: t.id, number: t.number, url: ticketUrl(t.id) };
+    },
+  },
+  {
+    name: "zammad_add_article",
+    write: "create",
+    description:
+      "WRITE: add an article to a Zammad ticket. type note (default, internal by default) adds a note; type email SENDS " +
+      "AN E-MAIL to the recipients in 'to'. Only after the user explicitly confirmed the exact text, type, internal flag and recipients.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...ticketRef,
+        body: { type: "string" },
+        type: { type: "string", enum: ["note", "email", "phone"], description: "Default note" },
+        internal: { type: "boolean", description: "Default true for note, false for email" },
+        to: { type: "string", description: "Recipients, required for email" },
+        cc: { type: "string" },
+        subject: { type: "string" },
+        html: { type: "boolean", description: "body is HTML (default plain text)" },
+      },
+      required: ["body"],
+    },
+    handler: async ({ body, type = "note", internal, to, cc, subject, html = false, ...ref }) => {
+      if (type === "email" && !to) throw new Error("Per type email serve 'to'");
+      const tid = await resolveTicketId(ref);
+      const a = await send("POST", "/ticket_articles", {
+        ticket_id: tid,
+        body,
+        type,
+        internal: internal ?? type !== "email",
+        content_type: html ? "text/html" : "text/plain",
+        ...(to ? { to } : {}),
+        ...(cc ? { cc } : {}),
+        ...(subject ? { subject } : {}),
+      });
+      return { created: true, article_id: a.id, ticket_id: tid, type, internal: a.internal, url: ticketUrl(tid) };
+    },
+  },
+  {
+    name: "zammad_update_ticket",
+    write: "update",
+    description:
+      "WRITE: change fields of a Zammad ticket (state, priority, group, owner, title, pending time) and add or remove tags. " +
+      "Only after the user explicitly confirmed each change.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...ticketRef,
+        state: { type: "string", description: "State name, e.g. open, closed, pending reminder" },
+        priority: { type: "string", description: "Priority name, e.g. 3 high" },
+        group: { type: "string" },
+        owner: { type: "string", description: "Owner login or e-mail" },
+        title: { type: "string" },
+        pending_time: { type: "string", description: "ISO date-time, needed by pending states" },
+        add_tags: { type: "array", items: { type: "string" } },
+        remove_tags: { type: "array", items: { type: "string" } },
+      },
+    },
+    handler: async ({ state, priority, group, owner, title, pending_time, add_tags = [], remove_tags = [], ...ref }) => {
+      const tid = await resolveTicketId(ref);
+      const fields = Object.fromEntries(
+        Object.entries({ state, priority, group, owner, title, pending_time }).filter(([, v]) => v !== undefined && v !== null && v !== ""),
+      );
+      if (!Object.keys(fields).length && !add_tags.length && !remove_tags.length) throw new Error("Nessuna modifica indicata");
+      let t;
+      if (Object.keys(fields).length) t = await send("PUT", `/tickets/${tid}`, fields);
+      for (const item of add_tags) await send("POST", "/tags/add", { object: "Ticket", o_id: tid, item });
+      for (const item of remove_tags) await send("DELETE", "/tags/remove", { object: "Ticket", o_id: tid, item });
+      return { updated: true, ticket_id: tid, changed: fields, add_tags, remove_tags, state: t?.state ?? t?.state_id, url: ticketUrl(tid) };
+    },
+  },
 ];
 
 serve({
   name: "rf-zammad",
-  version: "0.1.0",
-  instructions: "Read-only access to the Zammad helpdesk. Search with zammad_search_tickets, then read with zammad_get_ticket and zammad_get_ticket_articles.",
+  version: "0.2.0",
+  instructions:
+    "Zammad helpdesk. Read freely (zammad_search_tickets, zammad_get_ticket, zammad_get_ticket_articles). " +
+    "Tools marked WRITE change data: call one only after showing the user exactly what will be written and getting an explicit yes.",
   tools,
 });

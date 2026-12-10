@@ -1,8 +1,8 @@
 {
   "name": "rf-zammad",
-  "displayName": "Zammad (sola lettura)",
-  "version": "0.1.0",
-  "description": "Accesso in sola lettura all'helpdesk Zammad: ricerca ticket, dettagli, conversazioni e allegati. Il token è chiesto all'attivazione e salvato nel portachiavi di sistema.",
+  "displayName": "Zammad",
+  "version": "0.2.0",
+  "description": "Helpdesk Zammad: ricerca e lettura di ticket, conversazioni e allegati; creazione ticket, note e modifiche solo con conferma esplicita. Il token è chiesto all'attivazione e salvato nel portachiavi di sistema.",
   "author": { "name": "Fabrizio Rompani" },
   "license": "MIT",
   "keywords": ["mcp", "zammad", "helpdesk", "ticket"],

@@ -1,6 +1,6 @@
 // Offline test: runs each MCP server against a local mock of the three APIs.
-// Checks the MCP handshake, every tool, auth headers, and that only reads are
-// sent (GET, or POST /graphql with a query, never a mutation).
+// Checks the MCP handshake, every tool, auth headers, the requests sent by the
+// write tools, and that read tools only read (GET, or a GraphQL query).
 //   node test/mock-test.mjs
 
 import { createServer } from "node:http";
@@ -10,6 +10,8 @@ import assert from "node:assert/strict";
 
 const root = new URL("..", import.meta.url).pathname;
 const seen = [];
+let currentTool = null;
+let lastWikiUpdate = null;
 
 const json = (res, code, body) => {
   res.writeHead(code, { "Content-Type": "application/json" });
@@ -22,13 +24,21 @@ const mock = createServer((req, res) => {
   req.on("end", () => {
     const u = new URL(req.url, "http://x");
     const p = u.pathname;
-    seen.push({ method: req.method, path: p, auth: req.headers.authorization, body });
+    seen.push({ tool: currentTool, method: req.method, path: p, auth: req.headers.authorization, body });
 
     // ---- Zammad
     if (p.startsWith("/zammad/")) {
       if (req.headers.authorization !== "Token token=ZTOK") return json(res, 401, { error: "auth" });
       const z = p.slice("/zammad/api/v1".length);
       const ticket = { id: 7, number: "25001", title: "VPN non va", state: "open", priority: "2 normal", group: "Users", owner: "-", customer: "a@b.it", created_at: "2026-12-01", updated_at: "2026-12-02", article_count: 2 };
+      if (req.method === "POST" && z === "/tickets") return json(res, 201, { id: 8, number: "25002", title: JSON.parse(body).title });
+      if (req.method === "PUT" && z === "/tickets/7") return json(res, 200, { ...ticket, ...JSON.parse(body) });
+      if (req.method === "POST" && z === "/ticket_articles") return json(res, 201, { id: 3, internal: JSON.parse(body).internal });
+      if (req.method === "POST" && z === "/tags/add") return json(res, 200, true);
+      if (req.method === "DELETE" && z === "/tags/remove") return json(res, 200, true);
+      if (z === "/groups") return json(res, 200, [{ name: "Users", active: true }, { name: "Old", active: false }]);
+      if (z === "/ticket_states") return json(res, 200, [{ name: "open" }, { name: "closed" }]);
+      if (z === "/ticket_priorities") return json(res, 200, [{ name: "2 normal" }]);
       if (z === "/tickets/search") return json(res, 200, u.searchParams.get("query") === "number:99999" ? [] : [ticket]);
       if (z === "/tickets/7") return json(res, 200, ticket);
       if (z === "/tags") return json(res, 200, { tags: ["vpn"] });
@@ -48,6 +58,9 @@ const mock = createServer((req, res) => {
     if (p.startsWith("/bs/")) {
       if (req.headers.authorization !== "Token BID:BSEC") return json(res, 401, { message: "auth" });
       const b = p.slice("/bs/api".length);
+      if (req.method === "POST" && b === "/pages") return json(res, 200, { id: 10, name: JSON.parse(body).name, slug: "nuova", book_slug: "it" });
+      if (req.method === "PUT" && b === "/pages/3") return json(res, 200, { id: 3, name: JSON.parse(body).name ?? "Backup", slug: "backup", book_slug: "it", revision_count: 2 });
+      if (req.method === "POST" && b === "/chapters") { const x = JSON.parse(body); return json(res, 200, { id: 11, name: x.name, book_id: x.book_id }); }
       if (b === "/search") return json(res, 200, { total: 1, data: [{ type: "page", id: 3, name: "Backup", url: "http://x/books/it/page/backup", book_id: 1, chapter_id: 0, tags: [{ name: "proc", value: "" }], preview_html: { content: "Il <strong>backup</strong> notturno" } }] });
       if (b === "/books" && u.searchParams.get("filter[slug]") === "it") return json(res, 200, { total: 1, data: [{ id: 1, slug: "it" }] });
       if (b === "/books") return json(res, 200, { total: 1, data: [{ id: 1, name: "IT", slug: "it", description: "doc", updated_at: "2026-12-01" }] });
@@ -67,6 +80,9 @@ const mock = createServer((req, res) => {
       if (req.headers.authorization !== "Bearer WTOK") return json(res, 401, { errors: [{ message: "auth" }] });
       const { query, variables } = JSON.parse(body);
       const page = { id: 9, path: "procedure/backup", locale: "it", title: "Backup", description: "d", content: "## Backup\nrestic", contentType: "markdown", editor: "markdown", isPublished: true, isPrivate: false, createdAt: "c", updatedAt: "u", authorName: "Fab", creatorName: "Fab", tags: [{ tag: "proc", title: "proc" }] };
+      const ok = { succeeded: true, errorCode: 0, slug: "success", message: "ok" };
+      if (/^\s*mutation/.test(query) && query.includes("create(")) return json(res, 200, { data: { pages: { create: { responseResult: ok, page: { id: 12, path: variables.path, locale: variables.locale } } } } });
+      if (/^\s*mutation/.test(query) && query.includes("update(")) { lastWikiUpdate = variables; return json(res, 200, { data: { pages: { update: { responseResult: ok } } } }); }
       if (query.includes("search(")) return json(res, 200, { data: { pages: { search: { totalHits: 1, suggestions: [], results: [{ id: "9", title: "Backup", description: "d", path: "procedure/backup", locale: "it" }] } } } });
       if (query.includes("singleByPath(")) {
         const ok = variables.p === "procedure/backup" && variables.l === "it";
@@ -104,6 +120,7 @@ function startServer(plugin, env) {
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
   const call = async (name, args) => {
+    currentTool = name;
     const m = await rpc("tools/call", { name, arguments: args });
     const text = m.result.content[0].text;
     if (m.result.isError) return { error: text };
@@ -138,8 +155,12 @@ console.log("rf-zammad");
     const init = await s.rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
     assert.equal(init.result.serverInfo.name, "rf-zammad");
     s.notify("notifications/initialized");
-    const names = (await s.rpc("tools/list", {})).result.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["zammad_get_attachment", "zammad_get_ticket", "zammad_get_ticket_articles", "zammad_search_tickets"]);
+    const tools = (await s.rpc("tools/list", {})).result.tools;
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["zammad_add_article", "zammad_create_ticket", "zammad_get_attachment", "zammad_get_options", "zammad_get_ticket", "zammad_get_ticket_articles", "zammad_search_tickets", "zammad_update_ticket"]);
+    const ann = (n) => tools.find((t) => t.name === n).annotations;
+    assert.equal(ann("zammad_search_tickets").readOnlyHint, true);
+    assert.deepEqual([ann("zammad_create_ticket").readOnlyHint, ann("zammad_create_ticket").destructiveHint], [false, false]);
+    assert.deepEqual([ann("zammad_update_ticket").readOnlyHint, ann("zammad_update_ticket").destructiveHint], [false, true]);
   });
   await check("search", async () => {
     const r = await s.call("zammad_search_tickets", { query: "vpn" });
@@ -170,6 +191,30 @@ console.log("rf-zammad");
     assert.equal(readFileSync(r.path, "utf8"), "errore 42\n");
     assert.equal(r.text, "errore 42\n");
   });
+  await check("options", async () => {
+    const r = await s.call("zammad_get_options", {});
+    assert.deepEqual(r.groups, ["Users"]);
+    assert.deepEqual(r.states, ["open", "closed"]);
+  });
+  await check("write: create ticket", async () => {
+    const r = await s.call("zammad_create_ticket", { title: "Nuovo", group: "Users", customer: "a@b.it", body: "testo" });
+    assert.equal(r.number, "25002");
+    const b = JSON.parse(seen.findLast((x) => x.method === "POST" && x.path.endsWith("/tickets")).body);
+    assert.equal(b.customer_id, "guess:a@b.it");
+    assert.deepEqual([b.article.type, b.article.internal], ["note", false]);
+  });
+  await check("write: note internal by default, email needs 'to'", async () => {
+    assert.equal((await s.call("zammad_add_article", { number: "25001", body: "nota" })).internal, true);
+    assert.match((await s.call("zammad_add_article", { id: 7, body: "x", type: "email" })).error, /serve 'to'/);
+    assert.equal((await s.call("zammad_add_article", { id: 7, body: "x", type: "email", to: "a@b.it" })).internal, false);
+  });
+  await check("write: update ticket and tags", async () => {
+    const r = await s.call("zammad_update_ticket", { id: 7, state: "closed", add_tags: ["fatto"], remove_tags: ["vpn"] });
+    assert.deepEqual(r.changed, { state: "closed" });
+    assert.equal(r.state, "closed");
+    assert.ok(seen.some((x) => x.method === "DELETE" && x.path.endsWith("/tags/remove")));
+    assert.match((await s.call("zammad_update_ticket", { id: 7 })).error, /Nessuna modifica/);
+  });
   s.child.kill();
 }
 await check("zammad: missing configuration is reported, not crashing", async () => {
@@ -195,7 +240,7 @@ console.log("rf-bookstack");
   await s.rpc("initialize", {});
   await check("tools/list", async () => {
     const names = (await s.rpc("tools/list", {})).result.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["bookstack_get_book", "bookstack_get_chapter", "bookstack_get_page", "bookstack_list_books", "bookstack_search"]);
+    assert.deepEqual(names, ["bookstack_create_chapter", "bookstack_create_page", "bookstack_get_book", "bookstack_get_chapter", "bookstack_get_page", "bookstack_list_books", "bookstack_search", "bookstack_update_page"]);
   });
   await check("search with text preview", async () => {
     const r = await s.call("bookstack_search", { query: "backup" });
@@ -217,6 +262,20 @@ console.log("rf-bookstack");
     assert.equal(b.contents[0].pages[0].name, "Backup");
     assert.equal((await s.call("bookstack_get_chapter", { id: 2 })).pages.length, 1);
   });
+  await check("write: create page (book or chapter required), tags parsed", async () => {
+    assert.match((await s.call("bookstack_create_page", { name: "N", markdown: "x" })).error, /book_id oppure chapter_id/);
+    const r = await s.call("bookstack_create_page", { chapter_id: 2, name: "Nuova", markdown: "# ciao", tags: ["proc", "stato: bozza"] });
+    assert.equal(r.id, 10);
+    const b = JSON.parse(seen.findLast((x) => x.method === "POST" && x.path.endsWith("/pages")).body);
+    assert.deepEqual(b.tags, [{ name: "proc", value: "" }, { name: "stato", value: "bozza" }]);
+    assert.deepEqual([b.chapter_id, b.book_id], [2, undefined]);
+  });
+  await check("write: update page by URL sends only what changes; create chapter", async () => {
+    const r = await s.call("bookstack_update_page", { url: "https://bs.zerbosrl.it/books/it/page/backup", markdown: "nuovo" });
+    assert.equal(r.revision_count, 2);
+    assert.deepEqual(JSON.parse(seen.findLast((x) => x.method === "PUT").body), { markdown: "nuovo" });
+    assert.equal((await s.call("bookstack_create_chapter", { book_id: 1, name: "Rete" })).id, 11);
+  });
   s.child.kill();
 }
 
@@ -227,7 +286,7 @@ console.log("rf-wikijs");
   await s.rpc("initialize", {});
   await check("tools/list", async () => {
     const names = (await s.rpc("tools/list", {})).result.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["wikijs_get_page", "wikijs_list_pages", "wikijs_search"]);
+    assert.deepEqual(names, ["wikijs_create_page", "wikijs_get_page", "wikijs_list_pages", "wikijs_search", "wikijs_update_page"]);
   });
   await check("search", async () => {
     const r = await s.call("wikijs_search", { query: "backup" });
@@ -244,21 +303,35 @@ console.log("rf-wikijs");
     const r = await s.call("wikijs_list_pages", { tags: ["proc"] });
     assert.equal(r[0].path, "procedure/backup");
   });
+  await check("write: create page", async () => {
+    const r = await s.call("wikijs_create_page", { path: "/note/nuova/", title: "Nuova", content: "x" });
+    assert.equal(r.url, `${base}/wiki/it/note/nuova`);
+  });
+  await check("write: update keeps fields not given (published, tags, title, path)", async () => {
+    const r = await s.call("wikijs_update_page", { id: 9, content: "nuovo" });
+    assert.deepEqual(r.changed, ["content"]);
+    assert.equal(lastWikiUpdate.content, "nuovo");
+    assert.equal(lastWikiUpdate.isPublished, true);
+    assert.deepEqual(lastWikiUpdate.tags, ["proc"]);
+    assert.equal(lastWikiUpdate.title, "Backup");
+    assert.equal(lastWikiUpdate.path, "procedure/backup");
+  });
   s.child.kill();
 }
 
 // ------------------------------------------------------------------ read only
-console.log("sola lettura");
-await check("every request was a read", async () => {
-  for (const r of seen) {
-    if (r.path.endsWith("/graphql")) {
-      assert.equal(r.method, "POST");
-      assert.doesNotMatch(JSON.parse(r.body).query, /\bmutation\b/i);
-    } else {
-      assert.equal(r.method, "GET", `${r.method} ${r.path}`);
-    }
-  }
-  console.log(`       ${seen.length} richieste controllate`);
+console.log("lettura e scrittura");
+const isWriteTool = (t) => /_(create|update|add)_/.test(t ?? "");
+const isWriteReq = (r) => (r.path.endsWith("/graphql") ? /^\s*mutation\b/i.test(JSON.parse(r.body).query) : r.method !== "GET");
+await check("read tools never write", async () => {
+  const reads = seen.filter((r) => r.tool && !isWriteTool(r.tool));
+  for (const r of reads) assert.ok(!isWriteReq(r), `${r.tool}: ${r.method} ${r.path}`);
+  console.log(`       ${reads.length} richieste di strumenti di lettura controllate`);
+});
+await check("every write request comes from a write tool", async () => {
+  const writes = seen.filter(isWriteReq);
+  for (const r of writes) assert.ok(isWriteTool(r.tool), `${r.method} ${r.path} da ${r.tool}`);
+  console.log(`       ${writes.length} scritture, tutte da strumenti di scrittura`);
 });
 
 mock.close();
